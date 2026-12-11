@@ -2,6 +2,7 @@ import fse from "fs-extra";
 import path from "path";
 import { parser } from "stream-json";
 import { streamArray } from "stream-json/streamers/StreamArray";
+import { parser as jsonlParser } from "stream-json/jsonl/Parser";
 const { dbpool } = require(path.join(__dirname, "../inc/constants"));
 
 interface Card {
@@ -30,6 +31,7 @@ enum LOG_TYPE {
 
 const PATH_OUTPUT_TXT = path.join(__dirname, "./files/output.txt");
 const PATH_SCRYFALL_JSON = path.join(__dirname, "./files/scryfall.json");
+const PATH_SCRYFALL_JSONL = path.join(__dirname, "./files/scryfall.jsonl");
 const PATH_SCHEMA_SQL = path.join(__dirname, "./sql/schema.sql");
 
 const VALID_SET_TYPE = ["alchemy", "core", "commander", "draft_innovation", "expansion", "funny", "masters", "masterpiece", "promo", "starter", "token"];
@@ -247,12 +249,10 @@ const processDB = async () => {
       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
     ) RETURNING id;`;
 
-  let stream = fse.createReadStream(PATH_SCRYFALL_JSON);
-  stream
-    .pipe(parser())
-    .pipe(streamArray())
-    .on("data", (d: any) => processCard(d.value))
-    .on("end", () => endProcess());
+  const isJsonl = fse.existsSync(PATH_SCRYFALL_JSONL);
+  const stream = fse.createReadStream(isJsonl ? PATH_SCRYFALL_JSONL : PATH_SCRYFALL_JSON);
+  const cards = isJsonl ? stream.pipe(jsonlParser()) : stream.pipe(parser()).pipe(streamArray());
+  cards.on("data", (d: any) => processCard(d.value)).on("end", () => endProcess());
 
   const processCard = async (cardInput: any) => {
     const card = parseCard(cardInput);
