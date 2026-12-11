@@ -37,6 +37,16 @@ const PATH_SCHEMA_SQL = path.join(__dirname, "./sql/schema.sql");
 const VALID_SET_TYPE = ["alchemy", "core", "commander", "draft_innovation", "expansion", "funny", "masters", "masterpiece", "promo", "starter", "token"];
 const SKIP_FRAME_EFFECTS = ["inverted", "showcase", "extendedart", "etched"];
 
+const BOOSTER_FALLBACK_MIN_DATE = "2026-01-01";
+const SQL_BOOSTER_FALLBACK = `
+  UPDATE card SET in_booster = true
+  WHERE set IN (
+    SELECT set FROM card
+    WHERE set_type IN ('expansion', 'core')
+    GROUP BY set
+    HAVING bool_or(in_booster) = false AND min(date) >= $1
+  );`;
+
 let logStream: fse.WriteStream | undefined;
 const logAction = (type: LOG_TYPE, text?: string, additional?: string) => {
   const line = `${type}: ${text}${additional ? ` (${additional})` : ""}\r\n`;
@@ -308,6 +318,18 @@ const processDB = async () => {
   for await (const d of cards) {
     await processCard(d.value);
   }
+
+  // Scryfall stopped setting `booster` on cards in 2026, so every card in newer sets arrives as in_booster = false.
+  // For main sets from then on where no card at all is flagged, treat the whole set as in boosters.
+  await dbpool
+    .query(SQL_BOOSTER_FALLBACK, [BOOSTER_FALLBACK_MIN_DATE])
+    .then((result: { rowCount: number }) => {
+      logAction(LOG_TYPE.SUCCESS, `Booster fallback applied to ${result.rowCount} cards.`);
+    })
+    .catch((e: Error) => {
+      logAction(LOG_TYPE.ERROR, `Booster fallback error: ${e.stack}`);
+    });
+
   endProcess();
 };
 
