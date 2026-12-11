@@ -37,11 +37,14 @@ const PATH_SCHEMA_SQL = path.join(__dirname, "./sql/schema.sql");
 const VALID_SET_TYPE = ["alchemy", "core", "commander", "draft_innovation", "expansion", "funny", "masters", "masterpiece", "promo", "starter", "token"];
 const SKIP_FRAME_EFFECTS = ["inverted", "showcase", "extendedart", "etched"];
 
+let logStream: fse.WriteStream | undefined;
 const logAction = (type: LOG_TYPE, text?: string, additional?: string) => {
   const line = `${type}: ${text}${additional ? ` (${additional})` : ""}\r\n`;
-  fse.appendFile(PATH_OUTPUT_TXT, line).catch((e: Error) => {
-    console.error(e.stack);
-  });
+  if (!logStream) {
+    logStream = fse.createWriteStream(PATH_OUTPUT_TXT, { flags: "a" });
+    logStream.on("error", (e: Error) => console.error(e.stack));
+  }
+  logStream.write(line);
   if (type === LOG_TYPE.ERROR) {
     console.error(line);
   }
@@ -249,10 +252,15 @@ const processDB = async () => {
       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
     ) RETURNING id;`;
 
-  const isJsonl = fse.existsSync(PATH_SCRYFALL_JSONL);
-  const stream = fse.createReadStream(isJsonl ? PATH_SCRYFALL_JSONL : PATH_SCRYFALL_JSON);
+  // The format is detected from the content, so either file name works for either format.
+  const pathScryfall = fse.existsSync(PATH_SCRYFALL_JSONL) ? PATH_SCRYFALL_JSONL : PATH_SCRYFALL_JSON;
+  const head = Buffer.alloc(64);
+  const fd = fse.openSync(pathScryfall, "r");
+  const headLength = fse.readSync(fd, head, 0, head.length, 0);
+  fse.closeSync(fd);
+  const isJsonl = !head.toString("utf8", 0, headLength).replace(/^﻿/, "").trimStart().startsWith("[");
+  const stream = fse.createReadStream(pathScryfall);
   const cards = isJsonl ? stream.pipe(jsonlParser()) : stream.pipe(parser()).pipe(streamArray());
-  cards.on("data", (d: any) => processCard(d.value)).on("end", () => endProcess());
 
   const processCard = async (cardInput: any) => {
     const card = parseCard(cardInput);
@@ -295,6 +303,12 @@ const processDB = async () => {
     logAction(LOG_TYPE.COMPLETE, message);
     console.log(message);
   };
+
+  // One card at a time: the file is only read as fast as the DB takes inserts, so memory stays flat.
+  for await (const d of cards) {
+    await processCard(d.value);
+  }
+  endProcess();
 };
 
 processDB();
